@@ -132,7 +132,12 @@ impl App {
         if !widget.window().is_visible() {
             return;
         }
-        let Some(h) = widget.window().with_winit_window(hwnd).flatten() else { return };
+        let Some(h) = widget.window().with_winit_window(|w| {
+            // The shadow hack leaves a 1px strip at the top, white once the border is hidden.
+            // winit only acts on a change, so repeating this is cheap.
+            winit::platform::windows::WindowExtWindows::set_undecorated_shadow(w, false);
+            hwnd(w)
+        }).flatten() else { return };
         tend_widget(h);
         // Off every monitor after a display change: back to the default corner.
         widget.window().with_winit_window(|w| {
@@ -514,6 +519,26 @@ fn cursor() -> (i32, i32) {
     // SAFETY: GetCursorPos writes into the POINT we pass it.
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p) };
     (p.x, p.y)
+}
+
+/// Whether the mouse is inside the window's rectangle.
+fn cursor_over(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    let (x, y) = cursor();
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: GetWindowRect writes into the RECT we pass it.
+    let ok = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut r) != 0 };
+    ok &&(r.left..r.right).contains(&x)
+        && (r.top..r.bottom).contains(&y)
+}
+
+/// Shows or hides the border Windows 11 draws round the window.
+fn widget_border(hwnd: windows_sys::Win32::Foundation::HWND, on: bool) {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DwmSetWindowAttribute};
+    // DWMWA_COLOR_DEFAULT / DWMWA_COLOR_NONE; older Windows ignores the call.
+    let colour: u32 = if on { 0xFFFF_FFFF } else { 0xFFFF_FFFE };
+    // SAFETY: passes a u32 the size DWM expects for this attribute.
+    unsafe { DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR as u32, (&colour as *const u32).cast(), 4) };
 }
 
 /// Stops Windows drawing a title bar over the widget when it gains or loses activation:
@@ -1047,6 +1072,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     check_backdrop();
     backdrop_timer.start(TimerMode::Repeated, Duration::from_secs(5), check_backdrop);
+
+    // Windows 11 draws a border round the widget; show it only while the mouse is over it.
+    let hover_timer = Timer::default();
+    let last = Cell::new(None);
+    let w = widget.as_weak();
+    hover_timer.start(TimerMode::Repeated, Duration::from_millis(150), move || {
+        let Some(widget) = w.upgrade() else { return };
+        if !widget.window().is_visible() {
+            return;
+        }
+        let Some(h) = widget.window().with_winit_window(hwnd).flatten() else { return };
+        let on = cursor_over(h);
+        // Keyed by window too: hiding then showing the widget makes a new native window.
+        if last.replace(Some((h as isize, on))) != Some((h as isize, on)) {
+            widget_border(h, on);
+        }
+    });
 
     app.show();
     // `show` can't centre the window yet: the native window only exists once the loop runs.
