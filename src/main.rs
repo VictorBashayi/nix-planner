@@ -40,6 +40,8 @@ struct App {
     shape: Cell<[i32; 3]>,
     /// Windows apps are in dark mode.
     dark: Cell<bool>,
+    /// When the tasks file was last written as far as we know, to spot another program's edits.
+    stamp: Cell<Option<std::time::SystemTime>>,
 }
 
 impl App {
@@ -70,6 +72,7 @@ impl App {
     /// closer up a bucket. Redraws when the day changes or a task turns due soon or overdue,
     /// and not otherwise, since a redraw ends any edit in progress.
     fn check_clock(self: &Rc<Self>) {
+        self.pick_up();
         let (today, minute) = now_local();
         self.remind(today, minute);
         let new_day = self.day.replace(Some(today)) != Some(today);
@@ -79,6 +82,30 @@ impl App {
         if new_day || urgencies(&self.state.borrow(), today, minute) != *self.urgencies.borrow() {
             self.refresh();
         }
+    }
+
+    /// Picks up tasks that another program wrote to the file, such as the MCP server.
+    /// Waits while a save of ours is pending, since that save is newer. Ctrl+Z undoes
+    /// what came in.
+    fn pick_up(self: &Rc<Self>) {
+        let stamp = store::modified(&self.path);
+        if stamp == self.stamp.get() || self.save_timer.running() {
+            return;
+        }
+        self.stamp.set(stamp);
+        let Some(fresh) = store::read(&self.path) else { return };
+        let mut s = self.state.borrow_mut();
+        if fresh.tasks == s.tasks && fresh.profiles == s.profiles {
+            return;
+        }
+        s.tasks = fresh.tasks;
+        s.profiles = fresh.profiles;
+        s.next_id = fresh.next_id;
+        if !s.profiles.iter().any(|p| p.id == s.profile) {
+            s.profile = s.profiles[0].id;
+        }
+        drop(s);
+        self.changed();
     }
 
     /// Shows a toast for each reminder that has come due, or one summary toast when
@@ -167,6 +194,7 @@ impl App {
         if let Err(err) = store::save(&self.path, &self.state.borrow()) {
             eprintln!("could not save tasks: {err}");
         }
+        self.stamp.set(store::modified(&self.path));
     }
 
     fn refresh(self: &Rc<Self>) {
@@ -707,6 +735,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let widget = WidgetWindow::new()?;
     let path = store::data_path();
     let state = store::load(&path);
+    let stamp = store::modified(&path);
     if let Some(dir) = path.parent() {
         notify::register(dir);
     }
@@ -724,6 +753,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         urgencies: RefCell::new(Vec::new()),
         shape: Cell::new([0; 3]),
         dark: Cell::new(theme::system_dark()),
+        stamp: Cell::new(stamp),
     });
     ui.set_swatches(ModelRc::new(VecModel::from(
         theme::SWATCHES

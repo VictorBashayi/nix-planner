@@ -516,6 +516,20 @@ pub fn load(path: &Path) -> State {
     }
 }
 
+/// Reads the state when the file exists and parses, and never backs anything up.
+/// For picking up changes another program made, such as the MCP server.
+pub fn read(path: &Path) -> Option<State> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let mut state: State = serde_json::from_str(&raw).ok()?;
+    state.heal();
+    Some(state)
+}
+
+/// When the file was last written, to spot changes made by another program.
+pub fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
 /// Writes to a temp file and renames it over the old one, so a crash mid-save
 /// can't leave a half-written file.
 pub fn save(path: &Path, state: &State) -> std::io::Result<()> {
@@ -847,6 +861,22 @@ mod tests {
         assert_eq!(backups, 2);
         std::fs::remove_dir_all(dir).ok();
     }
+
+    #[test]
+    fn read_gives_none_for_a_bad_file_and_leaves_it_alone() {
+        let dir = std::env::temp_dir().join(format!("qp-read-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("planner-tasks.json");
+        assert_eq!(read(&path), None);
+        std::fs::write(&path, "{ not json").unwrap();
+        assert_eq!(read(&path), None);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let s = state_with(1, Bucket::Soon);
+        save(&path, &s).unwrap();
+        assert_eq!(read(&path), Some(s));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[test]
     fn page_done_keeps_selected_bucket_open() {
         let mut s = State::default();
