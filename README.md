@@ -74,6 +74,10 @@ A transparent card on the desktop shows today's open tasks for the profile on sh
 Tasks are saved to `%APPDATA%\nix-planner\planner-tasks.json`. Writes are debounced and
 atomic, and an unreadable file is backed up rather than overwritten.
 
+The app also picks up changes another program makes to the file, within 5 seconds. That's how
+the [MCP server](mcp/README.md) works: it lets Claude list your tasks, tick them off and add new
+ones.
+
 ## Building
 
 You need Rust with the GNU toolchain (`x86_64-pc-windows-gnu`) and
